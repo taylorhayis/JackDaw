@@ -1,0 +1,32 @@
+app-id: app.jackdaw.JackDaw
+runtime: org.freedesktop.Platform
+runtime-version: '26.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: jackdaw
+finish-args:
+  - --share=ipc
+  - --socket=fallback-x11
+  - --socket=wayland
+  - --device=dri
+  - --socket=pulseaudio
+  - --filesystem=xdg-run/pipewire-0
+  # MIDI keyboards and ALSA show up as sound devices.
+  - --device=all
+modules:
+  - name: jackdaw
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+      env:
+        CARGO_HOME: /run/build/jackdaw/cargo
+    build-commands:
+      - cargo build --release --locked
+      - install -Dm755 target/release/jackdaw /app/bin/jackdaw
+      - install -Dm644 packaging/app.jackdaw.JackDaw.desktop /app/share/applications/app.jackdaw.JackDaw.desktop
+      - install -Dm644 packaging/app.jackdaw.JackDaw.metainfo.xml /app/share/metainfo/app.jackdaw.JackDaw.metainfo.xml
+      - install -Dm644 packaging/app.jackdaw.JackDaw.svg /app/share/icons/hicolor/scalable/apps/app.jackdaw.JackDaw.svg
+    sources:
+      - type: dir
+        path: ..

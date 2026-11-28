@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=JackDaw
+Comment=A small, friendly music studio
+Exec=jackdaw
+Icon=app.jackdaw.JackDaw
+Terminal=false
+Type=Application
+Categories=AudioVideo;Audio;Midi;
+Keywords=music;midi;piano;recorder;studio;
+StartupNotify=true
