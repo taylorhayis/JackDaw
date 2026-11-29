@@ -13,11 +13,13 @@
     </p>
     <p>
       Sounds come from a built-in synthesizer and drum kit, so the app works offline.
+      Optional instrument packs can be downloaded from the Instruments browser.
     </p>
   </description>
   <launchable type="desktop-id">app.jackdaw.JackDaw.desktop</launchable>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.1.1" date="2026-11-29"/>
     <release version="0.1.0" date="2026-11-28"/>
   </releases>
 </component>

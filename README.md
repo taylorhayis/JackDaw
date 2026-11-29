@@ -166,7 +166,7 @@ flatpak-builder --user --install --force-clean build-dir packaging/app.jackdaw.J
 flatpak run app.jackdaw.JackDaw
 ```
 
-The sandbox can talk to PulseAudio, PipeWire and the sound devices, which is what MIDI keyboards and the speakers need. It does not open the network, so download the instrument packs from a normal build.
+The sandbox can talk to PulseAudio, PipeWire and the sound devices, which is what MIDI keyboards and the speakers need. It can also reach the network, so the instrument packs download from Instruments. A Flatpak keeps those files in its own data folder, `~/.var/app/app.jackdaw.JackDaw/data/jackdaw/soundfonts`, separate from a normal build.
 
 ## License
 

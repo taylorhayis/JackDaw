@@ -5,7 +5,7 @@
 //! the shortlist. Playback reads the loaded fonts from `FontShelf`.
 
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -639,50 +639,118 @@ fn extract_deb(deb: &Path, dest: &Path) -> Result<(), String> {
     let dir = dest.with_extension("unpack");
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
-    let output = std::process::Command::new("dpkg-deb")
-        .arg("-x")
-        .arg(deb)
-        .arg(&dir)
-        .output()
-        .map_err(|_| "JackDaw needs dpkg-deb to unpack FluidR3.".to_string())?;
-    if !output.status.success() {
-        let err = String::from_utf8_lossy(&output.stderr);
-        let _ = fs::remove_dir_all(&dir);
-        return Err(format!("Could not unpack FluidR3. {err}"));
-    }
-    let found = find_sf2(&dir).ok_or_else(|| "The FluidR3 package did not contain a soundfont.".to_string())?;
-    fs::copy(&found, dest).map_err(|err| err.to_string())?;
+    let unpacked = unpack_deb_soundfont(deb, &dir);
+    let outcome = match unpacked {
+        Ok(found) => fs::copy(&found, dest).map(|_| ()).map_err(|err| err.to_string()),
+        Err(err) => Err(err),
+    };
     let _ = fs::remove_dir_all(&dir);
-    Ok(())
+    outcome
 }
 
-fn find_sf2(dir: &Path) -> Option<PathBuf> {
+/// A Debian package is an `ar` archive. FluidR3 ships as `data.tar.xz`, and the
+/// Flatpak runtime has no `dpkg-deb`, so this reads that archive directly.
+fn unpack_deb_soundfont(deb: &Path, dir: &Path) -> Result<PathBuf, String> {
+    let mut file = File::open(deb).map_err(|err| err.to_string())?;
+    let member = data_archive_member(&mut file)?;
+    file.seek(SeekFrom::Start(member.offset))
+        .map_err(|err| err.to_string())?;
+    let compressed = file.take(member.size);
+    let decoded = decode_data_archive(&member.name, compressed)?;
+    let mut archive = tar::Archive::new(std::io::BufReader::new(decoded));
     let mut best: Option<(u64, PathBuf)> = None;
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(path) = stack.pop() {
-        let Ok(entries) = fs::read_dir(&path) else {
+    let entries = archive
+        .entries()
+        .map_err(|err| format!("Could not unpack FluidR3 ({err})."))?;
+    for (index, entry) in entries.enumerate() {
+        let mut entry = entry.map_err(|err| format!("Could not unpack FluidR3 ({err})."))?;
+        let path = entry
+            .path()
+            .map_err(|err| format!("Could not unpack FluidR3 ({err})."))?;
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_ascii_lowercase();
+        if !name.ends_with(".sf2") {
             continue;
-        };
-        for entry in entries.flatten() {
-            let child = entry.path();
-            let Ok(meta) = fs::metadata(&child) else {
-                continue;
-            };
-            if meta.is_dir() {
-                stack.push(child);
-            } else if meta.is_file() {
-                let name = child
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .to_ascii_lowercase();
-                if name.ends_with(".sf2") && meta.len() > best.as_ref().map(|item| item.0).unwrap_or(0) {
-                    best = Some((meta.len(), child));
-                }
+        }
+        let scratch = dir.join(format!("{index}.sf2"));
+        let mut out = File::create(&scratch).map_err(|err| err.to_string())?;
+        let copied = std::io::copy(&mut entry, &mut out)
+            .map_err(|err| format!("Could not unpack FluidR3 ({err})."))?;
+        let replace = copied > best.as_ref().map(|(len, _)| *len).unwrap_or(0);
+        if replace {
+            if let Some((_, previous)) = best.take() {
+                let _ = fs::remove_file(previous);
             }
+            best = Some((copied, scratch));
+        } else {
+            let _ = fs::remove_file(scratch);
         }
     }
     best.map(|(_, path)| path)
+        .ok_or_else(|| "The FluidR3 package did not contain a soundfont.".to_string())
+}
+
+struct ArchiveMember {
+    name: String,
+    size: u64,
+    offset: u64,
+}
+
+fn data_archive_member(file: &mut File) -> Result<ArchiveMember, String> {
+    let mut magic = [0u8; 8];
+    file.read_exact(&mut magic)
+        .map_err(|_| "This download is not a Debian package.".to_string())?;
+    if &magic != b"!<arch>\n" {
+        return Err("This download is not a Debian package.".to_string());
+    }
+    loop {
+        let mut header = [0u8; 60];
+        let mut filled = 0;
+        while filled < header.len() {
+            match file.read(&mut header[filled..]) {
+                Ok(0) if filled == 0 => {
+                    return Err("The FluidR3 package did not contain its data archive.".to_string());
+                }
+                Ok(0) => return Err("This Debian package is damaged.".to_string()),
+                Ok(read) => filled += read,
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(err) => return Err(err.to_string()),
+            }
+        }
+        if &header[58..60] != b"`\n" {
+            return Err("This Debian package is damaged.".to_string());
+        }
+        let name = String::from_utf8_lossy(&header[..16])
+            .trim()
+            .trim_end_matches('/')
+            .to_string();
+        let size = String::from_utf8_lossy(&header[48..58])
+            .trim()
+            .parse::<u64>()
+            .map_err(|_| "This Debian package is damaged.".to_string())?;
+        let offset = file.stream_position().map_err(|err| err.to_string())?;
+        if name.starts_with("data.tar") {
+            return Ok(ArchiveMember { name, size, offset });
+        }
+        let step = size + (size % 2);
+        file.seek(SeekFrom::Current(step as i64))
+            .map_err(|_| "This Debian package is damaged.".to_string())?;
+    }
+}
+
+fn decode_data_archive<'a>(name: &str, reader: impl Read + 'a) -> Result<Box<dyn Read + 'a>, String> {
+    if name.ends_with(".xz") {
+        Ok(Box::new(lzma_rust2::XzReader::new(reader, false)))
+    } else if name.ends_with(".gz") {
+        Ok(Box::new(flate2::read::GzDecoder::new(reader)))
+    } else if name.ends_with(".tar") {
+        Ok(Box::new(reader))
+    } else {
+        Err(format!("JackDaw cannot unpack {name}."))
+    }
 }
 
 fn load_font(path: &Path) -> Result<(Arc<SoundFont>, Vec<ListedPreset>), String> {
@@ -820,6 +888,72 @@ mod tests {
         let samples = render_builtin(Instrument::Piano, 44_100.0);
         assert!(samples.len() > 40_000);
         assert!(samples.iter().any(|sample| sample.abs() > 0.01));
+    }
+
+    #[test]
+    fn a_deb_unpacks_its_largest_soundfont_without_dpkg() {
+        let dir = std::env::temp_dir().join(format!("jackdaw-deb-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let deb = dir.join("pack.deb");
+        let dest = dir.join("out.sf2");
+        let body = b"RIFF-bigger-sf2";
+        write_fake_deb(&deb, "data.tar.xz", &xz_of(tar_with_soundfonts(b"tiny", body)));
+        extract_deb(&deb, &dest).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), body);
+        write_fake_deb(&deb, "data.tar.gz", &gz_of(tar_with_soundfonts(b"tiny", body)));
+        extract_deb(&deb, &dest).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), body);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn tar_with_soundfonts(small: &[u8], large: &[u8]) -> Vec<u8> {
+        let mut builder = tar::Builder::new(Vec::new());
+        append_sf2(&mut builder, "usr/share/sounds/sf2/small.sf2", small);
+        append_sf2(&mut builder, "usr/share/sounds/sf2/FluidR3_GM.sf2", large);
+        builder.into_inner().unwrap()
+    }
+
+    fn append_sf2<W: Write>(builder: &mut tar::Builder<W>, path: &str, body: &[u8]) {
+        let mut header = tar::Header::new_gnu();
+        header.set_path(path).unwrap();
+        header.set_size(body.len() as u64);
+        header.set_mode(0o644);
+        header.set_cksum();
+        builder.append(&header, body).unwrap();
+    }
+
+    fn xz_of(bytes: Vec<u8>) -> Vec<u8> {
+        let mut compressed = Vec::new();
+        let mut writer = lzma_rust2::XzWriter::new(&mut compressed, lzma_rust2::XzOptions::with_preset(0)).unwrap();
+        writer.write_all(&bytes).unwrap();
+        writer.finish().unwrap();
+        compressed
+    }
+
+    fn gz_of(bytes: Vec<u8>) -> Vec<u8> {
+        let mut compressed = Vec::new();
+        let mut writer = flate2::write::GzEncoder::new(&mut compressed, flate2::Compression::fast());
+        writer.write_all(&bytes).unwrap();
+        writer.finish().unwrap();
+        compressed
+    }
+
+    fn write_fake_deb(path: &Path, data_name: &str, data: &[u8]) {
+        let mut deb = File::create(path).unwrap();
+        deb.write_all(b"!<arch>\n").unwrap();
+        write_ar_member(&mut deb, "debian-binary", b"2.0\n");
+        write_ar_member(&mut deb, data_name, data);
+    }
+
+    fn write_ar_member(out: &mut File, name: &str, data: &[u8]) {
+        let header = format!("{name:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n", "0", "0", "0", "100644", data.len());
+        assert_eq!(header.len(), 60);
+        out.write_all(header.as_bytes()).unwrap();
+        out.write_all(data).unwrap();
+        if data.len() % 2 == 1 {
+            out.write_all(b"\n").unwrap();
+        }
     }
 
     #[test]
