@@ -18,6 +18,9 @@ modules:
   - name: jackdaw
     buildsystem: simple
     build-options:
+      # Cargo downloads crates while compiling. The build sandbox has no network unless this is set.
+      build-args:
+        - --share=network
       append-path: /usr/lib/sdk/rust-stable/bin
       env:
         CARGO_HOME: /run/build/jackdaw/cargo
