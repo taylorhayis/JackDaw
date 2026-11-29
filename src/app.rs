@@ -3383,91 +3383,158 @@ impl Studio {
         if !self.library.open {
             return;
         }
-        let screen = ctx.viewport_rect().shrink(20.0);
-        let width = (screen.width() * 0.9).clamp(680.0, 960.0).min(screen.width());
-        let height = (screen.height() * 0.86).clamp(460.0, 680.0).min(screen.height());
-        let id = egui::Id::unique("instrument-browser");
-        let modal = egui::Modal::new(id)
-            .area(
-                egui::Modal::default_area(id)
-                    .default_size(Vec2::new(width, height))
-                    .constrain_to(screen),
-            )
-            .frame(
-                Frame::NONE
-                    .fill(PAPER)
-                    .stroke(Stroke::new(1.0, PAPER_DARK))
-                    .inner_margin(16)
-                    .corner_radius(8.0),
-            )
+        let viewport = ctx.viewport_rect();
+        let outer = viewport.shrink(28.0);
+        let width = (outer.width() * 0.86)
+            .clamp(480.0, 860.0)
+            .min(outer.width())
+            .max(280.0);
+        let height = (outer.height() * 0.82)
+            .clamp(360.0, 620.0)
+            .min(outer.height())
+            .max(240.0);
+        let panel = Rect::from_min_size(
+            Pos2::new(
+                (outer.center().x - width * 0.5).clamp(outer.left(), (outer.right() - width).max(outer.left())),
+                (outer.center().y - height * 0.5).clamp(outer.top(), (outer.bottom() - height).max(outer.top())),
+            ),
+            Vec2::new(width, height),
+        );
+        let id = egui::Id::unique((
+            "instrument-browser-contained",
+            width.round() as i32,
+            height.round() as i32,
+        ));
+
+        let backdrop = egui::Area::new(id.with("dim"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(viewport.min)
+            .default_size(viewport.size())
+            .constrain(false)
+            .interactable(true)
             .show(ctx, |ui| {
-                ui.set_width(width);
-                ui.set_height(height);
-                ui.style_mut().visuals.override_text_color = Some(INK);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Instruments").strong().size(20.0).color(INK));
-                    ui.add_space(8.0);
-                    ui.label(
-                        RichText::new(format!("{} on the list", self.library.shortlist_count()))
-                            .size(13.0)
-                            .color(MUTED),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Close").clicked() {
-                            ui.close();
-                        }
-                    });
-                });
-                ui.add_space(2.0);
-                ui.label("Tick a sound to put it on the list you pick from for a track.");
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.library.filter)
-                            .desired_width(280.0)
-                            .hint_text("Search sounds"),
-                    );
-                    ui.add_space(12.0);
-                    let by_pack = self.library.by_pack;
-                    if ui.selectable_label(!by_pack, "By instrument").clicked() {
-                        self.library.by_pack = false;
-                    }
-                    if ui.selectable_label(by_pack, "By pack").clicked() {
-                        self.library.by_pack = true;
-                    }
-                });
-                if !self.library.by_pack {
-                    self.pack_chips(ui);
-                }
-                ui.add_space(8.0);
-                let filter = self.library.filter.to_ascii_lowercase();
-                let cards = browser_cards(&self.library, &filter);
-                let body_h = ui.available_height().clamp(240.0, height);
-                let side_w = 176.0;
-                let main_w = (width - side_w - 36.0).max(320.0);
-                ui.horizontal_top(|ui| {
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(side_w, body_h),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| {
-                            ui.set_max_width(side_w);
-                            self.browser_sidebar(ui, &cards);
-                        },
-                    );
-                    ui.separator();
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(main_w, body_h),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| {
-                            ui.set_max_width(main_w);
-                            self.browser_main(ui, &cards, body_h, main_w);
-                        },
-                    );
-                });
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                let (rect, response) = ui.allocate_exact_size(viewport.size(), Sense::click());
+                ui.set_clip_rect(viewport);
+                ui.painter()
+                    .rect_filled(rect, 0.0, Color32::from_black_alpha(90));
+                response.clicked()
             });
-        if modal.should_close() {
+
+        let panel_ui = egui::Area::new(id)
+            .order(egui::Order::Foreground)
+            .fixed_pos(panel.min)
+            .default_size(panel.size())
+            .constrain(false)
+            .interactable(true)
+            .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                let (bounds, _) = ui.allocate_exact_size(panel.size(), Sense::click());
+                ui.shrink_clip_rect(bounds);
+                ui.painter().rect(
+                    bounds,
+                    8.0,
+                    PAPER,
+                    Stroke::new(1.0, PAPER_DARK),
+                    egui::StrokeKind::Inside,
+                );
+                let inner = bounds.shrink(14.0);
+                let mut ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(inner)
+                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                );
+                ui.shrink_clip_rect(bounds);
+                ui.set_max_width(inner.width());
+                ui.set_max_height(inner.height());
+                ui.style_mut().visuals.override_text_color = Some(INK);
+                self.instruments_body(&mut ui, inner.width())
+            });
+
+        let escape = ctx.input_mut(|input| {
+            input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+        });
+        if backdrop.inner || panel_ui.inner || escape {
             self.library.open = false;
         }
+    }
+
+    fn instruments_body(&mut self, ui: &mut egui::Ui, width: f32) -> bool {
+        let mut close = false;
+        ui.horizontal(|ui| {
+            ui.set_max_width(width);
+            ui.label(RichText::new("Instruments").strong().size(20.0).color(INK));
+            ui.add_space(8.0);
+            ui.add(
+                egui::Label::new(
+                    RichText::new(format!("{} on the list", self.library.shortlist_count()))
+                        .size(13.0)
+                        .color(MUTED),
+                )
+                .truncate(),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Close").clicked() {
+                    close = true;
+                }
+            });
+        });
+        ui.add_space(2.0);
+        ui.add(
+            egui::Label::new("Tick a sound to put it on the list you pick from for a track.").wrap(),
+        );
+        ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.set_max_width(width);
+            let search_w = (width - 230.0).clamp(120.0, 280.0);
+            ui.add(
+                egui::TextEdit::singleline(&mut self.library.filter)
+                    .desired_width(search_w)
+                    .hint_text("Search sounds"),
+            );
+            ui.add_space(8.0);
+            let by_pack = self.library.by_pack;
+            if ui.selectable_label(!by_pack, "By instrument").clicked() {
+                self.library.by_pack = false;
+            }
+            if ui.selectable_label(by_pack, "By pack").clicked() {
+                self.library.by_pack = true;
+            }
+        });
+        if !self.library.by_pack {
+            self.pack_chips(ui);
+        }
+        ui.add_space(8.0);
+        let filter = self.library.filter.to_ascii_lowercase();
+        let cards = browser_cards(&self.library, &filter);
+        let body_h = ui.available_height().max(80.0);
+        let side_w = 168.0_f32.min(width * 0.34);
+        let main_w = (width - side_w - 10.0).max(120.0);
+        ui.horizontal_top(|ui| {
+            ui.set_max_width(width);
+            ui.allocate_ui_with_layout(
+                Vec2::new(side_w, body_h),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_max_width(side_w);
+                    ui.set_max_height(body_h);
+                    ui.shrink_clip_rect(ui.max_rect());
+                    self.browser_sidebar(ui, &cards);
+                },
+            );
+            ui.add_space(10.0);
+            ui.allocate_ui_with_layout(
+                Vec2::new(main_w, body_h),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_max_width(main_w);
+                    ui.set_max_height(body_h);
+                    ui.shrink_clip_rect(ui.max_rect());
+                    self.browser_main(ui, &cards, body_h, main_w);
+                },
+            );
+        });
+        close
     }
 
     fn pack_chips(&mut self, ui: &mut egui::Ui) {
@@ -3484,6 +3551,7 @@ impl Studio {
         }
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
+            ui.set_max_width(ui.available_width());
             ui.label(RichText::new("Add a pack").color(MUTED).size(12.0));
             for (index, id, name, face) in pending {
                 match face {
@@ -3521,7 +3589,7 @@ impl Studio {
     }
 
     fn browser_sidebar(&mut self, ui: &mut egui::Ui, cards: &[BrowserCard]) {
-        ui.set_width(176.0);
+        ui.set_max_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 1.0;
         let by_pack = self.library.by_pack;
         ui.label(
@@ -3603,79 +3671,105 @@ impl Studio {
     }
 
     fn browser_main(&mut self, ui: &mut egui::Ui, cards: &[BrowserCard], body_h: f32, main_w: f32) {
+        ui.set_max_width(main_w);
+        ui.shrink_clip_rect(ui.max_rect());
         if let Some(hero) = self.pack_hero_index() {
             self.pack_hero(ui, hero);
             return;
         }
         let shown = shown_cards(&self.library, cards);
         let heading = browser_heading(&self.library);
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(heading).strong().size(16.0).color(INK));
-            ui.label(
+        let (bar, _) = ui.allocate_exact_size(Vec2::new(main_w, 30.0), Sense::hover());
+        let mut bar_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(bar)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        bar_ui.shrink_clip_rect(bar);
+        bar_ui.add(
+            egui::Label::new(RichText::new(heading).strong().size(16.0).color(INK)).truncate(),
+        );
+        bar_ui.add(
+            egui::Label::new(
                 RichText::new(format!("{} sounds", shown.len()))
                     .size(12.0)
                     .color(MUTED),
-            );
-            if !shown.is_empty() {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let clear = ui.button("Clear these").clicked();
-                    let tick = ui.button("Tick these").clicked();
-                    if tick || clear {
-                        self.apply_shown(&shown, tick);
-                    }
-                });
+            )
+            .truncate(),
+        );
+        if !shown.is_empty() {
+            let mut tick_these = false;
+            let mut clear_these = false;
+            bar_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                clear_these = ui.button("Clear these").clicked();
+                tick_these = ui.button("Tick these").clicked();
+            });
+            if tick_these || clear_these {
+                self.apply_shown(&shown, tick_these);
             }
-        });
+        }
         ui.add_space(6.0);
         if shown.is_empty() {
             ui.add_space(28.0);
-            ui.label("Nothing in this list yet.");
+            ui.add(egui::Label::new("Nothing in this list yet.").wrap());
             if self
                 .library
                 .packs
                 .iter()
                 .any(|pack| !matches!(pack.status, PackStatus::Ready))
             {
-                ui.label("Download a pack and its sounds will show up in these categories.");
+                ui.add(egui::Label::new(
+                    "Download a pack and its sounds will show up in these categories.",
+                )
+                .wrap());
             }
             return;
         }
         let sample_rate = self.engine.sample_rate();
-        let grid_h = (body_h - 40.0).clamp(200.0, 520.0);
-        let grid_w = main_w - 8.0;
+        let grid_h = ui.available_height().min(body_h).max(40.0);
+        let grid_w = main_w;
+        let (grid_rect, _) = ui.allocate_exact_size(Vec2::new(grid_w, grid_h), Sense::hover());
+        let mut grid_ui = ui.new_child(egui::UiBuilder::new().max_rect(grid_rect));
+        grid_ui.shrink_clip_rect(grid_rect);
+        let gap = 8.0;
+        let cols = if grid_w >= 520.0 {
+            3
+        } else if grid_w >= 280.0 {
+            2
+        } else {
+            1
+        };
+        let col_w = (grid_w - gap * (cols as f32 - 1.0).max(0.0)) / cols as f32;
         egui::ScrollArea::vertical()
+            .id_salt("sound-grid-rows")
             .max_height(grid_h)
             .max_width(grid_w)
-            .auto_shrink([true, false])
-            .show(ui, |ui| {
+            .auto_shrink([false, false])
+            .show(&mut grid_ui, |ui| {
+                ui.shrink_clip_rect(grid_rect);
                 ui.set_max_width(grid_w);
-                let cols = (grid_w / 230.0).floor().clamp(2.0, 3.0) as usize;
-                let gap = 8.0;
-                let col_w = (grid_w - 20.0 - gap * (cols - 1) as f32) / cols as f32;
-                let mut column = 0;
-                egui::Grid::new("instrument-grid")
-                    .num_columns(cols)
-                    .spacing(egui::vec2(gap, gap))
-                    .show(ui, |ui| {
-                        for card in &shown {
-                            let on = card_ticked(&self.library, card);
-                            let (tick, listen) = sound_card(ui, col_w.max(140.0), card, on);
-                            if let Some(on) = tick {
-                                self.set_card(card, on);
-                            }
-                            if listen {
-                                self.listen_card(card, sample_rate);
-                            }
-                            column += 1;
-                            if column == cols {
-                                ui.end_row();
-                                column = 0;
-                            }
+                ui.spacing_mut().item_spacing.y = gap;
+                for row in shown.chunks(cols) {
+                    let (row_rect, _) =
+                        ui.allocate_exact_size(Vec2::new(grid_w, 56.0), Sense::hover());
+                    for (index, card) in row.iter().enumerate() {
+                        let card_rect = Rect::from_min_size(
+                            Pos2::new(
+                                row_rect.left() + index as f32 * (col_w + gap),
+                                row_rect.top(),
+                            ),
+                            Vec2::new(col_w, 56.0),
+                        );
+                        let on = card_ticked(&self.library, card);
+                        let (tick, listen) = sound_card_at(ui, card_rect, card, on);
+                        if let Some(on) = tick {
+                            self.set_card(card, on);
                         }
-                        if column != 0 {
-                            ui.end_row();
+                        if listen {
+                            self.listen_card(card, sample_rate);
                         }
-                    });
+                    }
+                }
             });
     }
 
@@ -3705,12 +3799,14 @@ impl Studio {
             .corner_radius(10.0)
             .inner_margin(Margin::same(18))
             .show(ui, |ui| {
-                ui.set_width(width);
-                ui.label(RichText::new(name).strong().size(22.0).color(INK));
+                ui.set_max_width(width);
+                ui.add(
+                    egui::Label::new(RichText::new(name).strong().size(22.0).color(INK)).wrap(),
+                );
                 ui.add_space(4.0);
-                ui.label(detail);
+                ui.add(egui::Label::new(detail).wrap());
                 ui.add_space(8.0);
-                ui.label("Once this is on the computer, its sounds show up under Piano, Guitar, Drums, and the other categories.");
+                ui.add(egui::Label::new("Once this is on the computer, its sounds show up under Piano, Guitar, Drums, and the other categories.").wrap());
                 ui.add_space(12.0);
                 match face {
                     PackFace::Failed(message) => {
@@ -4072,9 +4168,11 @@ fn sidebar_row(
     } else {
         INK
     };
-    ui.painter().text(
-        Pos2::new(rect.left() + 10.0, rect.center().y),
-        Align2::LEFT_CENTER,
+    let name_w = (rect.width() - 46.0).max(8.0);
+    clip_line(
+        ui.painter(),
+        Pos2::new(rect.left() + 10.0, rect.center().y - 7.0),
+        name_w,
         label,
         FontId::proportional(13.5),
         text,
@@ -4091,11 +4189,38 @@ fn sidebar_row(
     response
 }
 
-fn sound_card(ui: &mut egui::Ui, width: f32, card: &BrowserCard, on: bool) -> (Option<bool>, bool) {
+fn clip_line(
+    painter: &egui::Painter,
+    pos: Pos2,
+    width: f32,
+    text: &str,
+    font: FontId,
+    color: Color32,
+) {
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_width = width.max(0.0);
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    job.append(
+        text,
+        0.0,
+        egui::TextFormat {
+            font_id: font,
+            color,
+            ..Default::default()
+        },
+    );
+    let galley = painter.layout_job(job);
+    painter.galley(pos, galley, color);
+}
+
+fn sound_card_at(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    card: &BrowserCard,
+    on: bool,
+) -> (Option<bool>, bool) {
     let mut tick = on;
-    let mut changed = false;
-    let mut listen = false;
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 54.0), Sense::hover());
     let fill = if on {
         Color32::from_rgb(226, 240, 234)
     } else {
@@ -4106,35 +4231,44 @@ fn sound_card(ui: &mut egui::Ui, width: f32, card: &BrowserCard, on: bool) -> (O
     } else {
         Stroke::new(1.0, PAPER_DARK)
     };
-    ui.painter().rect(rect, 8.0, fill, stroke, egui::StrokeKind::Inside);
-    let mut inner = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(rect.shrink(6.0))
-            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    let mut painter = ui.painter().clone();
+    painter.shrink_clip_rect(rect);
+    painter.rect(rect, 8.0, fill, stroke, egui::StrokeKind::Inside);
+    let check_rect = Rect::from_center_size(
+        Pos2::new(rect.left() + 16.0, rect.center().y),
+        Vec2::new(18.0, 18.0),
     );
-    inner.set_clip_rect(rect);
-    if inner.checkbox(&mut tick, "").changed() {
-        changed = true;
-    }
-    inner.vertical(|ui| {
-        let text_w = (width - 100.0).max(40.0);
-        ui.set_max_width(text_w);
-        ui.add(
-            egui::Label::new(RichText::new(&card.title).strong().size(13.5).color(INK)).truncate(),
-        );
-        ui.add(
-            egui::Label::new(RichText::new(card.subtitle).size(11.0).color(MUTED)).truncate(),
-        );
-    });
-    if inner
-        .add_sized(
-            [52.0, 22.0],
+    let listen_rect = Rect::from_min_size(
+        Pos2::new(rect.right() - 66.0, rect.center().y - 11.0),
+        Vec2::new(56.0, 22.0),
+    );
+    let text_left = rect.left() + 30.0;
+    let text_w = (listen_rect.left() - 6.0 - text_left).max(8.0);
+    clip_line(
+        &painter,
+        Pos2::new(text_left, rect.top() + 8.0),
+        text_w,
+        &card.title,
+        FontId::proportional(13.5),
+        INK,
+    );
+    clip_line(
+        &painter,
+        Pos2::new(text_left, rect.top() + 28.0),
+        text_w,
+        card.subtitle,
+        FontId::proportional(11.0),
+        MUTED,
+    );
+    let changed = ui
+        .place(check_rect, egui::Checkbox::without_text(&mut tick))
+        .changed();
+    let listen = ui
+        .place(
+            listen_rect,
             egui::Button::new(RichText::new("Listen").size(12.0)),
         )
-        .clicked()
-    {
-        listen = true;
-    }
+        .clicked();
     (changed.then_some(tick), listen)
 }
 
